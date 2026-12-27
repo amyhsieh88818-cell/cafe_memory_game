@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>午茶咖啡館：生活紓壓記憶翻牌遊戲</title>
+  <style>
+    :root { --bg: #f7f1e8; --panel: #fffdf9; --back: #8c6239; --back-hover: #734e2b; --front: #ffffff; --matched: #e8f5e9; --text: #4a3525; --muted: #7d6654; --accent: #c87d4b; --danger: #d9534f; --border: #e4d5c3; }
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    body { font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; overflow-x: hidden; }
+    #fireworksCanvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 999; }
+    .game-container { width: 100%; max-width: 460px; background: var(--panel); border: 1px solid var(--border); border-radius: 24px; padding: 24px 20px; box-shadow: 0 8px 20px rgba(74, 53, 37, 0.08); text-align: center; position: relative; z-index: 10; }
+    .game-title { font-size: 1.5rem; font-weight: 700; margin-bottom: 4px; }
+    .game-subtitle { font-size: 0.9rem; color: var(--muted); margin-bottom: 16px; }
+    .stats-bar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; background: var(--bg); padding: 12px 10px; border-radius: 14px; margin-bottom: 18px; border: 1px solid var(--border); }
+    .stat-label { display: block; font-size: 0.78rem; color: var(--muted); }
+    .stat-value { font-size: 1.15rem; font-weight: 700; }
+    .stat-value.warning { color: var(--danger); animation: pulse 0.8s infinite alternate; }
+    @keyframes pulse { from { transform: scale(1); } to { transform: scale(1.1); } }
+    .board { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 18px; perspective: 1000px; }
+    .card { aspect-ratio: 1 / 1; cursor: pointer; position: relative; transform-style: preserve-3d; transition: transform 0.4s ease; }
+    .card.flipped, .card.matched { transform: rotateY(180deg); }
+    .card.matched { cursor: default; }
+    .card-face { position: absolute; inset: 0; border-radius: 14px; display: flex; align-items: center; justify-content: center; backface-visibility: hidden; box-shadow: 0 3px 8px rgba(0,0,0,0.08); }
+    .card-back { background: var(--back); color: #f7f1e8; font-size: 1.4rem; border: 2px solid var(--back-hover); }
+    .card:hover:not(.flipped):not(.matched) .card-back { background: var(--back-hover); }
+    .card-front { background: var(--front); border: 2px solid var(--border); transform: rotateY(180deg); font-size: 2.1rem; }
+    .card.matched .card-front { background: var(--matched); border-color: #81c784; }
+    .status-message { min-height: 28px; font-size: 0.98rem; font-weight: 700; color: var(--accent); margin-bottom: 14px; }
+    .restart-btn { width: 100%; background: var(--accent); color: #fff; border: none; border-radius: 14px; padding: 13px; font-size: 1.05rem; font-weight: 700; cursor: pointer; box-shadow: 0 4px 12px rgba(200,125,75,0.3); }
+    .restart-btn:hover { background: #b36b3c; }
+    @media (max-width: 400px) { .game-container { padding: 18px 12px; } .board { gap: 7px; } .card-front { font-size: 1.75rem; } }
+  </style>
+</head>
+<body>
+  <canvas id="fireworksCanvas"></canvas>
+  <main class="game-container">
+    <h1 class="game-title">☕ 午茶咖啡館記憶翻牌</h1>
+    <p class="game-subtitle">深呼吸放鬆一下，找出所有成對的咖啡與甜點吧！</p>
+    <section class="stats-bar">
+      <div><span class="stat-label">翻牌次數</span><span id="flipCount" class="stat-value">0 次</span></div>
+      <div><span class="stat-label">已配對</span><span id="matchCount" class="stat-value">0 / 8</span></div>
+      <div><span class="stat-label">剩餘時間</span><span id="timerDisplay" class="stat-value">60 秒</span></div>
+    </section>
+    <section id="gameBoard" class="board"></section>
+    <div id="statusMessage" class="status-message">點擊任意卡片開始計時！</div>
+    <button id="restartBtn" class="restart-btn" type="button">🔄 重新開始遊戲</button>
+  </main>
+  <script>
+    const ITEMS = Array.of(
+      { id: "coffee", icon: "☕" }, { id: "croissant", icon: "🥐" },
+      { id: "cake", icon: "🍰" }, { id: "boba", icon: "🧋" },
+      { id: "donut", icon: "🍩" }, { id: "pancake", icon: "🥞" },
+      { id: "pudding", icon: "🍮" }, { id: "icecream", icon: "🍨" }
+    );
+    const TOTAL_SEC = 60;
+    let flipped = new Array(), matched = 0, flips = 0, locked = false, timer = null, timeLeft = TOTAL_SEC, started = false, over = false;
+    const boardEl = document.getElementById("gameBoard"), flipEl = document.getElementById("flipCount"), matchEl = document.getElementById("matchCount"), timeEl = document.getElementById("timerDisplay"), msgEl = document.getElementById("statusMessage");
+
+    function initGame() {
+      clearInterval(timer); stopFireworks();
+      flipped = new Array(); matched = 0; flips = 0; locked = false; timeLeft = TOTAL_SEC; started = false; over = false;
+      flipEl.textContent = "0 次"; matchEl.textContent = "0 / 8"; timeEl.textContent = TOTAL_SEC + " 秒"; timeEl.classList.remove("warning");
+      msgEl.textContent = "點擊任意卡片開始計時！";
+      const deck = ITEMS.concat(ITEMS).sort(() => Math.random() - 0.5);
+      boardEl.innerHTML = "";
+      deck.forEach((item) => {
+        const card = document.createElement("div");
+        card.className = "card"; card.dataset.id = item.id;
+        card.innerHTML = '<div class="card-face card-back">✦</div><div class="card-face card-front">' + item.icon + '</div>';
+        card.addEventListener("click", () => onCardClick(card));
+        boardEl.appendChild(card);
+      });
+    }
+
+    function startTimer() {
+      started = true; msgEl.textContent = "加油！找出相同的美味點心～";
+      timer = setInterval(() => {
+        timeLeft--; timeEl.textContent = timeLeft + " 秒";
+        if (timeLeft <= 10 && timeLeft > 0) timeEl.classList.add("warning");
+        if (timeLeft <= 0) {
+          clearInterval(timer); over = true; locked = true; timeEl.classList.remove("warning");
+          msgEl.textContent = "⏰ 時間到囉！深呼吸，按下方按鈕再試一次吧！";
+        }
+      }, 1000);
+    }
+
+    function onCardClick(card) {
+      if (locked || over || card.classList.contains("flipped") || card.classList.contains("matched")) return;
+      if (!started) startTimer();
+      card.classList.add("flipped"); flipped.push(card);
+      flips++; flipEl.textContent = flips + " 次";
+      if (flipped.length === 2) {
+        locked = true;
+        const c1 = flipped.at(0), c2 = flipped.at(1);
+        if (c1.dataset.id === c2.dataset.id) {
+          c1.classList.add("matched"); c2.classList.add("matched");
+          matched++; matchEl.textContent = matched + " / 8";
+          flipped = new Array(); locked = false;
+          if (matched === ITEMS.length) {
+            clearInterval(timer); over = true; timeEl.classList.remove("warning");
+            msgEl.textContent = "🎉 太棒了！共翻牌 " + flips + " 次、花費 " + (TOTAL_SEC - timeLeft) + " 秒過關！";
+            launchFireworks();
+          }
+        } else {
+          setTimeout(() => { c1.classList.remove("flipped"); c2.classList.remove("flipped"); flipped = new Array(); locked = false; }, 700);
+        }
+      }
+    }
+
+    const canvas = document.getElementById("fireworksCanvas"), ctx = canvas.getContext("2d");
+    let particles = new Array(), fwAnim = null, fwTimer = null;
+    function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+    window.addEventListener("resize", resize); resize();
+
+    function burst(x, y) {
+      const colors = Array.of("#ff6b6b", "#ffd93d", "#6bcb77", "#4d96ff", "#ff9f1c", "#c77dff");
+      for (let i = 0; i < 45; i++) {
+        const a = (Math.PI * 2 * i) / 45, s = Math.random() * 4.5 + 2;
+        particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, alpha: 1, decay: Math.random() * 0.015 + 0.012, color: colors.at(i % colors.length), size: Math.random() * 3.5 + 2 });
+      }
+    }
+
+    function loopFw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      particles = particles.filter((p) => p.alpha > 0);
+      particles.forEach((p) => {
+        p.x += p.vx; p.y += p.vy; p.vy += 0.06; p.alpha -= p.decay;
+        ctx.save(); ctx.globalAlpha = Math.max(0, p.alpha); ctx.fillStyle = p.color;
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+      });
+      if (particles.length > 0 || fwTimer !== null) fwAnim = requestAnimationFrame(loopFw);
+    }
+
+    function launchFireworks() {
+      stopFireworks();
+      burst(canvas.width * 0.35, canvas.height * 0.3); burst(canvas.width * 0.65, canvas.height * 0.35); loopFw();
+      let count = 0;
+      fwTimer = setInterval(() => {
+        burst(canvas.width * (0.2 + Math.random() * 0.6), canvas.height * (0.15 + Math.random() * 0.4));
+        if (++count >= 6) { clearInterval(fwTimer); fwTimer = null; }
+      }, 450);
+    }
+
+    function stopFireworks() {
+      if (fwTimer) { clearInterval(fwTimer); fwTimer = null; }
+      if (fwAnim) { cancelAnimationFrame(fwAnim); fwAnim = null; }
+      particles = new Array(); ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+
+    document.getElementById("restartBtn").addEventListener("click", initGame);
+    initGame();
+  </script>
+</body>
+</html>
